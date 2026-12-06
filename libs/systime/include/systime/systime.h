@@ -5,7 +5,5 @@
 
 uint64_t systime_us(void);
 uint64_t systime_ms(void);
-
-/* Проверка периода. Следующее срабатывание отсчитывается от прошлого.
-   Отстали больше чем на период — пропущенные не догоняем. */
+// period_us должен быть больше нуля. Пропущенные периоды не догоняются.
 bool systime_period_elapsed(uint64_t *last_us, uint64_t period_us);

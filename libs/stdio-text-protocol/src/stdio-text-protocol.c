@@ -2,117 +2,103 @@
 #include "pico/stdlib.h"
 #include <stdio.h>
 
-static char buffer[STDIO_TEXT_PROTOCOL_LINE_SIZE];
-static uint32_t length;
-static bool truncated;
+static char line[STDIO_TEXT_PROTOCOL_LINE_SIZE];
+static uint32_t line_length;
+static bool overflow;
 static command_t command;
 
 void stdio_text_protocol_init(void)
 {
-    length = 0;
-    truncated = false;
-    buffer[0] = '\0';
+    line_length = 0;
+    overflow = false;
+    line[0] = '\0';
+    command = (command_t){0};
+}
+
+static const command_t *parse_line(void)
+{
+    command = (command_t){.truncated = overflow};
+    char *cursor = line;
+    while (*cursor != '\0')
+    {
+        if (*cursor == ' ')
+        {
+            *cursor++ = '\0';
+            continue;
+        }
+
+        char *word = cursor;
+        while (*cursor != '\0' && *cursor != ' ')
+        {
+            cursor++;
+        }
+        if (*cursor == ' ')
+        {
+            *cursor++ = '\0';
+        }
+
+        if (command.name == NULL)
+        {
+            command.name = word;
+        }
+        else if (command.argc < STDIO_TEXT_PROTOCOL_MAX_ARGS)
+        {
+            command.argv[command.argc++] = word;
+        }
+        else
+        {
+            command.truncated = true;
+        }
+    }
+
+    // Даже если сохранены только пробелы, переполненный кадр надо отклонить.
+    return command.name != NULL || command.truncated ? &command : NULL;
 }
 
 const command_t *stdio_text_protocol_handle(void)
 {
-    int c = getchar_timeout_us(0);
-    if (c == PICO_ERROR_TIMEOUT)
+    int symbol = getchar_timeout_us(0);
+    if (symbol == PICO_ERROR_TIMEOUT)
     {
         return NULL;
     }
 
-    /* Конец строки */
-    if (c == '\r' || c == '\n')
+    if (symbol == '\r' || symbol == '\n')
     {
-        if (length == 0)
+        if (line_length == 0)
         {
             return NULL;
         }
-
-        putchar('\r');
-        putchar('\n');
-
-        buffer[length] = '\0';
-
-        command.truncated = truncated;
-        command.argc = 0;
-        command.name = NULL;
-        for (uint32_t i = 0; i < STDIO_TEXT_PROTOCOL_MAX_ARGS; i++)
-        {
-            command.argv[i] = NULL;
-        }
-
-        uint32_t i = 0;
-        while (i < length && buffer[i] == ' ') i++;
-
-        if (i == length)
-        {
-            /* кадр из одних пробелов — командой не считается */
-            length = 0;
-            truncated = false;
-            return NULL;
-        }
-
-        uint32_t start = i;
-        while (i < length && buffer[i] != ' ') i++;
-        buffer[i] = '\0';
-        command.name = &buffer[start];
-        i++;
-
-        while (i < length)
-        {
-            while (i < length && buffer[i] == ' ') i++;
-            if (i >= length) break;
-
-            start = i;
-            while (i < length && buffer[i] != ' ') i++;
-            buffer[i] = '\0';
-
-            if (command.argc < STDIO_TEXT_PROTOCOL_MAX_ARGS)
-            {
-                command.argv[command.argc++] = &buffer[start];
-            }
-            else
-            {
-                command.truncated = true;
-            }
-
-            i++;
-        }
-
-        length = 0;
-        truncated = false;
-        return &command;
+        putchar('\n'); // Pico SDK преобразует LF в CR LF.
+        line[line_length] = '\0';
+        const command_t *result = parse_line();
+        line_length = 0;
+        overflow = false;
+        return result;
     }
 
-    /* Backspace */
-    if (c == 0x08 || c == 0x7f)
+    if (symbol == 0x08 || symbol == 0x7f)
     {
-        if (length > 0)
+        if (line_length > 0)
         {
-            length--;
-            truncated = false;
-            putchar(0x08);
-            putchar(0x20);
-            putchar(0x08);
+            line_length--;
+            overflow = false;
+            printf("\b \b");
         }
         return NULL;
     }
 
-    /* Печатный символ */
-    if (c >= 0x20 && c <= 0x7e)
+    if (symbol >= 0x20 && symbol <= 0x7e)
     {
-        if (length < STDIO_TEXT_PROTOCOL_LINE_SIZE - 1)
+        if (line_length < STDIO_TEXT_PROTOCOL_LINE_SIZE - 1)
         {
-            buffer[length++] = (char)c;
-            putchar(c);
+            line[line_length++] = (char)symbol;
+            putchar(symbol);
         }
         else
         {
-            truncated = true;
+            overflow = true;
         }
     }
-
     return NULL;
 }
